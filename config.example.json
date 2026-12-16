@@ -1,0 +1,14 @@
+{
+  "panel_address": "",
+  "panel_width": 64,
+  "panel_height": 16,
+  "brightness": 30,
+  "spotify_client_id": "",
+  "spotify_client_secret": "",
+  "spotify_redirect_uri": "http://127.0.0.1:8888/callback",
+  "poll_seconds": 3,
+  "text_color": [255, 255, 255],
+  "artist_color": [0, 255, 136],
+  "progress_color": [0, 255, 136],
+  "background_color": [0, 0, 0]
+}

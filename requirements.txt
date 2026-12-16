@@ -1,0 +1,5 @@
+pypixelcolor==0.4.0
+Pillow>=12.0.0
+requests>=2.32.0
+spotipy>=2.25.0
+winrt-Windows.Media.Control==3.2.1
