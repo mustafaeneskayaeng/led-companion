@@ -10,9 +10,15 @@ LED Companion is a Windows desktop app for controlling iPixel Color-compatible B
 
 ### Pixel-art weather display
 
-The scenes below show how the home screen changes with weather and time of day.
+The updated scenes show how the home screen changes with weather and time of day.
 
 ![Weather and time-of-day scene gallery](docs/images/weather-scenes.png)
+
+### Rain and snow animation
+
+Precipitation moves across the full display while live updates run.
+
+![Looping rain and snow preview](docs/images/weather-motion.gif)
 
 ## Features
 
