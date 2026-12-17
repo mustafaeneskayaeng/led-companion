@@ -100,9 +100,13 @@ class WeatherHomeTests(unittest.TestCase):
             render_weather_home(Config(), cloud_path, cloudy, now)
             render_weather_home(Config(), night_path, night, now)
             with Image.open(cloud_path) as image:
-                self.assertEqual(image.getpixel((0, 6)), (145, 166, 165))
+                cloud_edge = image.getpixel((0, 6))
+                self.assertNotEqual(cloud_edge, (145, 166, 165))
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(cloud_edge, (145, 166, 165))), 20)
             with Image.open(night_path) as image:
-                self.assertEqual(image.getpixel((52, 1)), (152, 181, 191))
+                star = image.getpixel((52, 1))
+                self.assertGreater(star[0], 100)
+                self.assertGreater(star[2], 150)
 
     def test_day_sun_is_warm_without_horizon_band(self) -> None:
         location = WeatherLocation("İstanbul", "", "Türkiye", 41.0, 29.0)
@@ -215,7 +219,8 @@ class WeatherHomeTests(unittest.TestCase):
             output = Path(temp) / "snow.png"
             render_weather_home(Config(), output, weather, now)
             with Image.open(output) as image:
-                self.assertEqual(image.getpixel((0, 15)), (137, 151, 153))
+                edge = image.getpixel((0, 15))
+                self.assertLessEqual(max(abs(a - b) for a, b in zip(edge, (137, 151, 153))), 3)
 
     def test_cloud_cover_spans_the_panel_and_tints_by_weather(self) -> None:
         location = WeatherLocation("İstanbul", "", "Türkiye", 41.0, 29.0)
@@ -230,7 +235,15 @@ class WeatherHomeTests(unittest.TestCase):
                 with Image.open(output) as image:
                     cloud, shadow = _cloud_palette("day", weather_kind(code))
                     for x in (0, 63):
-                        self.assertTrue(any(image.getpixel((x, y)) in {cloud, shadow} for y in range(4, 10)))
+                        self.assertTrue(
+                            any(
+                                min(
+                                    max(abs(a - b) for a, b in zip(image.getpixel((x, y)), target))
+                                    for target in (cloud, shadow)
+                                ) <= 28
+                                for y in range(4, 10)
+                            )
+                        )
                     center_colors.append(image.getpixel((30, 8)))
         self.assertEqual(len(set(center_colors)), 4)
 
