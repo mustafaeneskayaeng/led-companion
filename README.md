@@ -77,7 +77,7 @@ The bridge exposes an unauthenticated HTTP service on the local network. Use it 
 Render a sample Spotify screen without sending it to the panel:
 
 ```powershell
-python .\main.py test --title "Numb" --artist "Linkin Park" --progress 70 --duration 187 --no-send
+python .\main.py test --title "test-title" --artist "test-artist" --progress 70 --duration 187 --no-send
 ```
 
 Run the test suite and syntax check:
