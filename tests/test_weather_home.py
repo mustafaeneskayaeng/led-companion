@@ -82,7 +82,7 @@ class WeatherHomeTests(unittest.TestCase):
             output = Path(temp) / "sunset.png"
             render_weather_home(Config(), output, snapshot, now)
             with Image.open(output) as image:
-                sun = image.getpixel((6, 12))
+                sun = image.getpixel((6, 9))
                 self.assertGreater(sun[0], 240)
                 self.assertGreater(sun[1], 150)
                 self.assertLess(sun[2], 140)
@@ -127,6 +127,45 @@ class WeatherHomeTests(unittest.TestCase):
                 self.assertEqual(image.getpixel((8, 3)), (255, 205, 102))
                 self.assertGreater(image.getpixel((0, 15))[1], 100)
                 self.assertNotEqual(image.getpixel((0, 15)), (39, 70, 62))
+
+    def test_clear_day_suns_share_size_and_position(self) -> None:
+        bounds = []
+        clear_sun_pixels = []
+        partly_cloudy_pixels = []
+        for code in (0, 1, 2):
+            image = Image.new("RGB", (16, 16), (1, 2, 3))
+            _draw_weather_icon(ImageDraw.Draw(image), code, "day", (1, 2, 3))
+            sun_pixels = [
+                (x, y)
+                for y in range(16)
+                for x in range(16)
+                if image.getpixel((x, y)) == (255, 205, 102)
+            ]
+            if code == 2:
+                partly_cloudy_pixels = sun_pixels
+            else:
+                clear_sun_pixels = sun_pixels
+                bounds.append((min(x for x, _ in sun_pixels), min(y for _, y in sun_pixels),
+                               max(x for x, _ in sun_pixels), max(y for _, y in sun_pixels)))
+        self.assertEqual(bounds, [(4, 3, 11, 10)] * 2)
+        self.assertGreater(len(partly_cloudy_pixels), 0)
+        self.assertLess(len(partly_cloudy_pixels), len(clear_sun_pixels))
+
+    def test_twilight_suns_keep_full_size_near_lower_edge(self) -> None:
+        for phase in ("dawn", "dusk"):
+            image = Image.new("RGB", (16, 16), (1, 2, 3))
+            _draw_weather_icon(ImageDraw.Draw(image), 0, phase, (1, 2, 3))
+            sun_pixels = [
+                (x, y)
+                for y in range(16)
+                for x in range(16)
+                if image.getpixel((x, y)) != (1, 2, 3)
+            ]
+            self.assertEqual(
+                (min(x for x, _ in sun_pixels), min(y for _, y in sun_pixels),
+                 max(x for x, _ in sun_pixels), max(y for _, y in sun_pixels)),
+                (4, 8, 11, 15),
+            )
 
     def test_fog_adds_soft_haze_instead_of_only_icon_lines(self) -> None:
         location = WeatherLocation("İstanbul", "", "Türkiye", 41.0, 29.0)

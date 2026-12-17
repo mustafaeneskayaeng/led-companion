@@ -277,12 +277,10 @@ def _draw_weather_icon(
         _moon(draw, sky)
     elif phase in {"dawn", "dusk"}:
         sun_gradient = ((255, 222, 145), (245, 139, 112)) if phase == "dawn" else ((255, 190, 118), (236, 101, 118))
-        _sun(draw, 4, 11, 8, sun_gradient)
-    elif code == 1:
-        _sun(draw, 2, 2, 5)
+        _sun(draw, 4, 8, 8, sun_gradient)
     elif code == 2:
-        _sun(draw, 9, 0, 6)
-    elif kind == "clear":
+        _sun(draw, 4, 1, 8)
+    elif code in {0, 1}:
         _sun(draw, 4, 3, 8)
 
     if kind == "fog":
@@ -293,7 +291,8 @@ def _draw_weather_icon(
         draw.ellipse((10, 10, 15, 13), fill=haze)
         return
     if kind != "clear":
-        _cloud(draw, 1, 2, cloud_color, cloud_shadow)
+        cloud_y = 4 if phase == "day" and code == 2 else 2
+        _cloud(draw, 1, cloud_y, cloud_color, cloud_shadow)
 
     if kind == "storm":
         draw.line(((8, 10), (6, 13), (8, 13), (6, 15)), fill=(221, 226, 255), width=1)
