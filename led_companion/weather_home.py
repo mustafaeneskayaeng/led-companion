@@ -40,6 +40,97 @@ def _blend(start: tuple[int, int, int], end: tuple[int, int, int], ratio: float)
     return tuple(round(a + (b - a) * ratio) for a, b in zip(start, end))  # type: ignore[return-value]
 
 
+def _draw_readable_text(
+    image: Image.Image,
+    xy: tuple[int, int],
+    text: str,
+    fill: tuple[int, int, int],
+    spacing: int = 1,
+    compact: bool = False,
+) -> None:
+    width, height = compact_text_size(text, spacing) if compact else text_size(text, spacing)
+    mask = Image.new("L", (max(1, width), height), 0)
+    draw_text(ImageDraw.Draw(mask), (0, 0), text, 255, spacing, compact=compact)
+    x, y = xy
+    background_image = image.copy()
+    for mask_y in range(height):
+        for mask_x in range(width):
+            alpha = mask.getpixel((mask_x, mask_y)) / 255
+            if not alpha:
+                continue
+            px, py = x + mask_x + 1, y + mask_y + 1
+            if px >= image.width or py >= image.height:
+                continue
+            background = background_image.getpixel((px, py))[:3]
+            luminance = 0.2126 * background[0] + 0.7152 * background[1] + 0.0722 * background[2]
+            target = (38, 51, 60) if luminance > 128 else (170, 187, 197)
+            shadow = _blend(background, target, 0.42)
+            image.putpixel((px, py), _blend(background, shadow, alpha * 0.38))
+    draw_text(ImageDraw.Draw(image), xy, text, fill, spacing, compact=compact)
+
+
+def _sun_spec(
+    phase: str,
+    weather_code: int | None,
+) -> tuple[int, int, int, tuple[tuple[int, int, int], tuple[int, int, int]]] | None:
+    if phase == "night":
+        return None
+    if phase == "dawn":
+        return 4, 8, 8, ((255, 222, 145), (245, 139, 112))
+    if phase == "dusk":
+        return 4, 8, 8, ((255, 190, 118), (236, 101, 118))
+    if weather_code is None or weather_code in {0, 1, 2}:
+        return 4, 1 if weather_code == 2 else 3, 8, ((255, 224, 133), (255, 191, 91))
+    return None
+
+
+def _add_sun_glow(image: Image.Image, phase: str, logical_scale: int = 1) -> Image.Image:
+    scale = 6
+    high = Image.new("RGBA", (image.width * scale, image.height * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(high)
+    color = {
+        "dawn": (255, 183, 139),
+        "day": (255, 221, 151),
+        "dusk": (255, 150, 131),
+    }[phase]
+    center_y = 12 if phase in {"dawn", "dusk"} else 7
+    cx, cy = 8 * logical_scale * scale, center_y * logical_scale * scale
+    radius = 4 * logical_scale * scale
+    draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=color + (12,))
+    radius = 3 * logical_scale * scale
+    draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=color + (16,))
+    high = high.filter(ImageFilter.GaussianBlur(0.8 * scale * logical_scale)).resize(
+        image.size, Image.Resampling.LANCZOS
+    )
+    return Image.alpha_composite(image.convert("RGBA"), high).convert("RGB")
+
+
+def _draw_soft_sun(
+    image: Image.Image,
+    x: int,
+    y: int,
+    size: int = 6,
+    gradient: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
+) -> None:
+    scale = 6
+    margin = 1
+    region = size + margin * 2
+    mask = Image.new("L", (region * scale, region * scale), 0)
+    mask_draw = ImageDraw.Draw(mask)
+    offset = margin * scale
+    mask_draw.ellipse((offset, offset, offset + size * scale - 1, offset + size * scale - 1), fill=255)
+    mask = mask.filter(ImageFilter.GaussianBlur(0.35 * scale)).resize((region, region), Image.Resampling.LANCZOS)
+
+    color_layer = Image.new("RGB", (region, region))
+    color_draw = ImageDraw.Draw(color_layer)
+    solid = (255, 205, 102)
+    for row in range(region):
+        sun_row = max(0, min(size - 1, row - margin))
+        color = _blend(gradient[0], gradient[1], sun_row / max(1, size - 1)) if gradient else solid
+        color_draw.line((0, row, region - 1, row), fill=color)
+    image.paste(color_layer, (x - margin, y - margin), mask)
+
+
 def _cloud_palette(phase: str, kind: str) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
     colors = {
         "dawn": {
@@ -60,7 +151,7 @@ def _cloud_palette(phase: str, kind: str) -> tuple[tuple[int, int, int], tuple[i
         },
     }
     cloud = colors[phase][kind]
-    return cloud, _blend(cloud, (31, 42, 59), 0.52)
+    return cloud, _blend(cloud, (24, 34, 49), 0.64)
 
 
 def _solar_phase(weather: WeatherSnapshot | None, now: datetime) -> str:
@@ -88,9 +179,12 @@ def _solar_phase(weather: WeatherSnapshot | None, now: datetime) -> str:
 
 def _cloud_shape_mask(width: int, height: int, variant: int) -> Image.Image:
     layouts = (
-        ((0.02, 0.34, 0.98, 0.95), (0.03, 0.20, 0.47, 0.86), (0.24, 0.02, 0.69, 0.78), (0.53, 0.16, 0.97, 0.89)),
-        ((0.03, 0.39, 0.94, 0.97), (0.02, 0.17, 0.49, 0.88), (0.30, 0.00, 0.79, 0.77), (0.60, 0.23, 0.99, 0.93)),
-        ((0.05, 0.33, 0.98, 0.95), (0.00, 0.19, 0.39, 0.91), (0.22, 0.04, 0.64, 0.79), (0.48, 0.00, 0.84, 0.79), (0.66, 0.18, 1.00, 0.92)),
+        ((0.04, 0.38, 0.97, 0.99), (0.00, 0.31, 0.39, 0.84), (0.15, 0.08, 0.58, 0.91),
+         (0.38, 0.00, 0.77, 0.94), (0.67, 0.24, 1.00, 0.85)),
+        ((0.05, 0.40, 0.96, 0.99), (0.00, 0.34, 0.37, 0.84), (0.14, 0.13, 0.57, 0.92),
+         (0.39, 0.00, 0.79, 0.94), (0.66, 0.23, 1.00, 0.87)),
+        ((0.05, 0.39, 0.96, 0.99), (0.00, 0.35, 0.34, 0.86), (0.15, 0.12, 0.55, 0.91),
+         (0.38, 0.00, 0.76, 0.94), (0.63, 0.20, 0.98, 0.86)),
     )
     mask = Image.new("L", (width, height), 0)
     shape = ImageDraw.Draw(mask)
@@ -110,15 +204,13 @@ def _draw_cloud_mask(
     mask: Image.Image,
     color: tuple[int, int, int],
     shadow: tuple[int, int, int],
-    scale: int = 1,
 ) -> None:
-    draw.bitmap((x, y + scale), mask, fill=shadow)
     draw.bitmap((x, y), mask, fill=color)
     shade = Image.new("L", mask.size)
     shade_draw = ImageDraw.Draw(shade)
     for row in range(mask.height):
         depth = row / max(1, mask.height - 1)
-        alpha = round(58 * max(0.0, min(1.0, (depth - 0.38) / 0.62)))
+        alpha = round(34 * max(0.0, min(1.0, (depth - 0.48) / 0.52)))
         shade_draw.line((0, row, mask.width - 1, row), fill=alpha)
     draw.bitmap((x, y), ImageChops.multiply(mask, shade), fill=shadow)
 
@@ -129,36 +221,21 @@ def _cloud(
     y: int,
     color: tuple[int, int, int],
     shadow: tuple[int, int, int],
-    variant: int = 0,
+    variant: int = 2,
 ) -> None:
-    mask = _cloud_shape_mask(14, 8, variant)
+    render_scale = 4
+    mask = _cloud_shape_mask(14 * render_scale, 8 * render_scale, variant).resize(
+        (14, 8), Image.Resampling.LANCZOS
+    )
     _draw_cloud_mask(draw, x, y, mask, color, shadow)
-    draw.point((x + 5 + variant, y + 1), fill=_blend(color, (240, 235, 222), 0.15))
 
 
-def _sun(
-    draw: ImageDraw.ImageDraw,
-    x: int,
-    y: int,
-    size: int = 6,
-    gradient: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
-) -> None:
-    if gradient is None:
-        draw.ellipse((x, y, x + size - 1, y + size - 1), fill=(255, 205, 102))
-        return
-    mask = Image.new("1", (size, size))
-    ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=1)
-    for dy in range(size):
-        color = _blend(gradient[0], gradient[1], dy / max(1, size - 1))
-        for dx in range(size):
-            if mask.getpixel((dx, dy)):
-                draw.point((x + dx, y + dy), fill=color)
-
-
-def _moon(draw: ImageDraw.ImageDraw, sky: tuple[int, int, int], y: int = 2) -> None:
-    moon = (207, 225, 229)
-    draw.ellipse((4, y, 12, y + 8), fill=moon)
-    draw.ellipse((7, y - 2, 14, y + 6), fill=sky)
+def _draw_moon_layer(image: Image.Image, scale: int = 1, y: int = 2) -> None:
+    mask = Image.new("L", image.size, 0)
+    draw = ImageDraw.Draw(mask)
+    draw.ellipse((4 * scale, y * scale, 13 * scale - 1, (y + 9) * scale - 1), fill=255)
+    draw.ellipse((7 * scale, (y - 2) * scale, 15 * scale - 1, (y + 7) * scale - 1), fill=0)
+    image.paste((207, 225, 229), (0, 0), mask)
 
 
 def _ambient_cloud(
@@ -182,27 +259,9 @@ def _ambient_cloud_mass(
     cloud: tuple[int, int, int],
     shadow: tuple[int, int, int],
     variant: int = 0,
-    scale: int = 1,
 ) -> None:
     mask = _cloud_shape_mask(width, height, variant)
-    _draw_cloud_mask(draw, x, y, mask, cloud, shadow, scale)
-    highlights = ((0.20, 0.28), (0.48, 0.14), (0.77, 0.29))
-    highlight = _blend(cloud, (240, 235, 222), 0.18)
-    for index, (x_ratio, y_ratio) in enumerate(highlights):
-        point = (round((width - 1) * x_ratio), round((height - 1) * y_ratio))
-        if mask.getpixel(point):
-            radius = max(1, scale)
-            draw.ellipse(
-                (x + point[0] - radius, y + point[1] - radius // 2,
-                 x + point[0] + radius, y + point[1] + radius // 2),
-                fill=highlight,
-            )
-            if index % 2 == variant % 2 and point[0] + 1 < width and mask.getpixel((point[0] + 1, point[1])):
-                draw.ellipse(
-                    (x + point[0] + 1, y + point[1] - radius // 2,
-                     x + point[0] + 1 + radius, y + point[1] + radius // 2),
-                    fill=highlight,
-                )
+    _draw_cloud_mask(draw, x, y, mask, cloud, shadow)
 
 
 def _draw_cloud_field(
@@ -215,26 +274,27 @@ def _draw_cloud_field(
     scale: int = 1,
 ) -> None:
     if weather_code == 1:
-        layout = ((width - 20 * scale, 3 * scale, 20 * scale, 8 * scale, 2),)
+        layout = ((width - 22 * scale, 6 * scale, 20 * scale, 8 * scale, 2),)
     elif weather_code == 2:
-        layout = ((7 * scale, 3 * scale, 23 * scale, 9 * scale, 1),
-                  (41 * scale, 2 * scale, 25 * scale, 10 * scale, 2))
-    elif kind == "rain":
-        layout = ((-4 * scale, 3 * scale, 24 * scale, 9 * scale, 1),
-                  (19 * scale, scale, 25 * scale, 11 * scale, 0),
-                  (44 * scale, 4 * scale, 24 * scale, 8 * scale, 2))
-    elif kind == "snow":
-        layout = ((-5 * scale, scale, 26 * scale, 10 * scale, 2),
-                  (19 * scale, 4 * scale, 24 * scale, 9 * scale, 1),
-                  (43 * scale, 2 * scale, 27 * scale, 10 * scale, 0))
-    elif kind in {"cloud", "storm"}:
-        layout = ((-6 * scale, 2 * scale, 25 * scale, 10 * scale, 0),
-                  (19 * scale, 4 * scale, 26 * scale, 9 * scale, 1),
-                  (44 * scale, scale, 27 * scale, 11 * scale, 2))
+        layout = ((width - 24 * scale, 5 * scale, 23 * scale, 9 * scale, 2),)
+    elif weather_code == 3 or kind in {"rain", "snow", "storm"}:
+        layout = (
+            (-7 * scale, 2 * scale, 29 * scale, 12 * scale, 0),
+            (15 * scale, 0, 31 * scale, 11 * scale, 2),
+            (39 * scale, 1 * scale, 27 * scale, 14 * scale, 1),
+        )
     else:
         return
-    for x, y, cloud_width, cloud_height, variant in layout:
-        _ambient_cloud_mass(draw, x, y, cloud_width, cloud_height, cloud, shadow, variant, scale)
+    full_coverage = len(layout) > 1
+    layered_colors = (
+        cloud,
+        _blend(cloud, (45, 60, 80), 0.24),
+        cloud,
+    )
+    for index, (x, y, cloud_width, cloud_height, variant) in enumerate(layout):
+        color = layered_colors[index] if full_coverage else cloud
+        cloud_shadow = _blend(color, (24, 34, 49), 0.64)
+        _ambient_cloud_mass(draw, x, y, cloud_width, cloud_height, color, cloud_shadow, variant)
 
 
 def _draw_atmosphere(
@@ -300,23 +360,13 @@ def _draw_atmosphere(
 
 
 def _draw_weather_icon(
-    draw: ImageDraw.ImageDraw,
+    image: Image.Image,
     code: int,
     phase: str,
-    sky: tuple[int, int, int],
 ) -> None:
+    draw = ImageDraw.Draw(image)
     kind = weather_kind(code)
     cloud_color, cloud_shadow = _cloud_palette(phase, kind)
-
-    if phase == "night":
-        _moon(draw, sky)
-    elif phase in {"dawn", "dusk"}:
-        sun_gradient = ((255, 222, 145), (245, 139, 112)) if phase == "dawn" else ((255, 190, 118), (236, 101, 118))
-        _sun(draw, 4, 8, 8, sun_gradient)
-    elif code == 2:
-        _sun(draw, 4, 1, 8)
-    elif code in {0, 1}:
-        _sun(draw, 4, 3, 8)
 
     if kind == "fog":
         haze = (224, 231, 219) if phase != "night" else (170, 187, 190)
@@ -325,12 +375,15 @@ def _draw_weather_icon(
         draw.ellipse((6, 9, 13, 12), fill=haze)
         draw.ellipse((10, 10, 15, 13), fill=haze)
         return
-    if kind != "clear":
-        cloud_y = 4 if phase == "day" and code == 2 else 2
+    if code == 2:
+        cloud_y = 4 if phase == "day" else 7 if phase == "night" else 2
         _cloud(draw, 1, cloud_y, cloud_color, cloud_shadow)
 
     if kind == "storm":
-        draw.line(((8, 10), (6, 13), (8, 13), (6, 15)), fill=(221, 226, 255), width=1)
+        draw.polygon(
+            ((9, 7), (7, 10), (8, 10), (6, 14), (10, 10), (8, 10), (9, 7)),
+            fill=(255, 232, 163),
+        )
 
 
 
@@ -394,6 +447,20 @@ def render_weather_home(
                 color = _blend(color, daytime_glow, strength)
             pixels[x, y] = color
 
+    sun = _sun_spec(phase, weather.weather_code if weather else None)
+    if sun:
+        sun_x, sun_y, sun_size, sun_gradient = sun
+        background = _add_sun_glow(background, phase, scale)
+        _draw_soft_sun(
+            background,
+            sun_x * scale,
+            sun_y * scale,
+            sun_size * scale,
+            sun_gradient,
+        )
+    if phase == "night":
+        _draw_moon_layer(background, scale)
+
     if kind == "fog":
         background = _apply_fog_haze(background, phase, scale)
     background_draw = ImageDraw.Draw(background)
@@ -409,29 +476,26 @@ def render_weather_home(
     )
     image = background.resize((width, height), Image.Resampling.LANCZOS)
     draw = ImageDraw.Draw(image)
-    icon_sky = image.getpixel((8, min(2, height - 1)))
     if weather:
-        _draw_weather_icon(draw, weather.weather_code, phase, icon_sky)
-    elif phase == "night":
-        _moon(draw, icon_sky)
+        _draw_weather_icon(image, weather.weather_code, phase)
     elif phase in {"dawn", "dusk"}:
-        _draw_weather_icon(draw, 0, phase, icon_sky)
-    else:
-        _sun(draw, 4, 3, 8)
+        _draw_weather_icon(image, 0, phase)
     time_text = now.strftime("%H:%M")
     time_width, _ = text_size(time_text)
-    draw_text(draw, ((width - time_width) // 2, 1), time_text, (236, 248, 255), spacing=1)
+    time_x = (width - time_width) // 2
+    _draw_readable_text(image, (time_x, 1), time_text, (245, 250, 255), spacing=1)
 
     temperature = f"{round(weather.temperature_c):d}" if weather else "--"
-    temp_width = compact_text_size(temperature)[0]
+    temp_width, _ = text_size(temperature)
     degree_x = width - 4
     temp_x = max(48, degree_x - temp_width - 2)
-    temp_color = (160, 244, 231)
-    draw_text(draw, (temp_x, 2), temperature, temp_color, compact=True)
-    draw.point((degree_x, 2), fill=temp_color)
-    draw.point((degree_x + 1, 1), fill=temp_color)
-    draw.point((degree_x + 2, 2), fill=temp_color)
-    draw.point((degree_x + 1, 3), fill=temp_color)
+    temp_color = (255, 231, 150)
+    _draw_readable_text(image, (temp_x, 1), temperature, temp_color)
+    degree_bg = image.getpixel((degree_x + 1, 2))[:3]
+    degree_luminance = 0.2126 * degree_bg[0] + 0.7152 * degree_bg[1] + 0.0722 * degree_bg[2]
+    degree_shadow = _blend(degree_bg, (38, 51, 60) if degree_luminance > 128 else (170, 187, 197), 0.58)
+    draw.rectangle((degree_x + 1, 2, degree_x + 2, 3), outline=degree_shadow)
+    draw.rectangle((degree_x, 1, degree_x + 1, 2), outline=temp_color)
 
     months = (
         ("", "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
@@ -441,7 +505,9 @@ def render_weather_home(
     date_text = f"{now.day:02d} {months[now.month]}"
     date_width, _ = compact_text_size(date_text)
     date_color = (47, 59, 68) if kind == "snow" else (223, 239, 249)
-    draw_text(draw, ((width - date_width) // 2, height - 6), date_text, date_color, compact=True)
+    date_x = (width - date_width) // 2
+    date_y = height - 6
+    _draw_readable_text(image, (date_x, date_y), date_text, date_color, compact=True)
 
     image.save(output_path)
     return output_path
