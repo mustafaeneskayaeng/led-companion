@@ -323,6 +323,7 @@ def render_weather_home(
     weather: WeatherSnapshot | None,
     now: datetime | None = None,
     animation_frame: int = 0,
+    language: str = "tr",
 ) -> Path:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     now = now or datetime.now().astimezone()
@@ -385,7 +386,11 @@ def render_weather_home(
     draw.point((degree_x + 2, 2), fill=temp_color)
     draw.point((degree_x + 1, 3), fill=temp_color)
 
-    months = ("", "OCA", "ŞUB", "MAR", "NİS", "MAY", "HAZ", "TEM", "AĞU", "EYL", "EKİ", "KAS", "ARA")
+    months = (
+        ("", "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC")
+        if language == "en"
+        else ("", "OCA", "ŞUB", "MAR", "NİS", "MAY", "HAZ", "TEM", "AĞU", "EYL", "EKİ", "KAS", "ARA")
+    )
     date_text = f"{now.day:02d} {months[now.month]}"
     date_width, _ = compact_text_size(date_text)
     date_color = (47, 59, 68) if kind == "snow" else (223, 239, 249)

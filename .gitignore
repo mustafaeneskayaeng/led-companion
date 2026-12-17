@@ -13,6 +13,7 @@ spotify_token_cache
 work/
 build/
 build-*/
+.pio/
 dist/
 dist-*/
 backups/

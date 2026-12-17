@@ -17,6 +17,10 @@ class WeatherHomeTests(unittest.TestCase):
         self.assertEqual(weather_description(61), "Hafif yağmur")
         self.assertEqual(weather_description(95), "Gök gürültüsü")
 
+    def test_weather_descriptions_support_english(self) -> None:
+        self.assertEqual(weather_description(0, "en"), "Clear")
+        self.assertEqual(weather_description(61, "en"), "Light rain")
+
     def test_renders_colorful_64_by_16_frame(self) -> None:
         location = WeatherLocation("İstanbul", "", "Türkiye", 41.0, 29.0)
         snapshot = WeatherSnapshot(location, 21.6, 20.2, 2, True, 24.0, 16.0, datetime.now())
@@ -28,6 +32,17 @@ class WeatherHomeTests(unittest.TestCase):
                 self.assertEqual(rgb.size, (64, 16))
                 self.assertGreater(len(rgb.getcolors(64 * 16) or []), 20)
                 self.assertFalse(any(rgb.getpixel((x, y)) == (0, 0, 0) for y in range(16) for x in range(64)))
+
+    def test_english_home_uses_english_month_abbreviation(self) -> None:
+        location = WeatherLocation("Istanbul", "", "Turkey", 41.0, 29.0)
+        snapshot = WeatherSnapshot(location, 21.6, 20.2, 0, True, 24.0, 16.0, datetime.now())
+        now = datetime(2026, 2, 16, 12, 0)
+        with tempfile.TemporaryDirectory() as temp:
+            english = Path(temp) / "english.png"
+            turkish = Path(temp) / "turkish.png"
+            render_weather_home(Config(), english, snapshot, now, language="en")
+            render_weather_home(Config(), turkish, snapshot, now, language="tr")
+            self.assertNotEqual(english.read_bytes(), turkish.read_bytes())
 
     def test_weather_unavailable_still_renders_clock(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

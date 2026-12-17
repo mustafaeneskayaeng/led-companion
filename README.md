@@ -1,81 +1,103 @@
 # LED Companion
 
-Windows masaüstü uygulaması. iPixel Color uyumlu 64 × 16 BLE LED panelini Spotify, saat/hava durumu, görsel, yazı ve GIF modlarında kullanır.
+LED Companion is a Windows desktop app for controlling iPixel Color-compatible BLE LED panels. It includes Spotify Now Playing, a pixel-art clock and weather display, images, text layouts, and GIF playback.
 
-## Özellikler
+## Screenshots
 
-- Paneli Bluetooth üzerinden bulma, bağlanma ve yeniden deneme
-- Spotify parça adı, ilk sanatçı, albüm kapağı ve ilerleme çubuğu
-- Saat, tarih ve Open-Meteo hava durumu görünümü
-- Görsel, renkli yazı düzenleri ve GIF gönderimi
-- Yeniden boyutlanan, panel oranını koruyan canlı önizleme
-- Uygulama içi Spotify, panel ve konum ayarları
+### Main screen
 
-## Gereksinimler
+![LED Companion main screen](docs/images/app-main.png)
 
-- Windows 10 veya 11
-- Python 3.14 (önerilen) veya bağımlılıkların desteklediği daha yeni bir Python
-- Bluetooth LE adaptörü ve iPixel Color uyumlu panel
+### Pixel-art weather display
 
-## Panel uyumluluğu
+The scenes below show how the home screen changes with weather and time of day.
 
-Bu uygulama genel amaçlı bir LED-matrix sürücüsü değildir. BLE üzerinden iPixel Color protokolü kullanan, `pypixelcolor` tarafından tanınan panelleri hedefler. Bu projede gerçek cihazla doğrulanmış model 64 × 16, iPixel Color BLE panelidir. Başka iPixel panelleri çalışabilir; cihaz türü ve çözünürlük farklı olabileceğinden garanti edilmez. HUB75 paneller, doğrudan GPIO/ESP32 panelleri ve yalnızca Wi-Fi/USB protokolü kullanan ekranlar bu uygulamayla doğrudan çalışmaz.
+![Weather and time-of-day scene gallery](docs/images/weather-scenes.png)
 
-`pypixelcolor` da iPixel Color cihazları için BLE kitaplığıdır; bu yüzden başka marka adı taşıyan bir panel ancak aynı protokolü kullanıyorsa uyumlu olabilir. [pypixelcolor](https://github.com/lucagoc/pypixelcolor)
+## Features
 
-## Kaynaktan çalıştırma
+- Find, connect to, and reconnect to supported panels over Bluetooth LE.
+- Send frames directly from Windows or through an optional ESP32 Wi-Fi bridge.
+- Show Spotify track title, first artist, album art, and playback progress.
+- Display a pixel-art clock with local time, date, and Open-Meteo weather.
+- Send images, custom text layouts, and animated GIFs.
+- Preview content at the panel's aspect ratio before sending it.
+- Switch between English and Turkish in Settings.
+- Keep Spotify credentials and device settings in the local Windows user profile.
 
-PowerShell'de proje klasörüne geç:
+## Compatibility
+
+LED Companion does not support every LED matrix automatically. Different panels use different BLE, USB, Wi-Fi, or GPIO protocols.
+
+Direct PC Bluetooth and the ESP32 bridge target iPixel Color-compatible BLE panels using the protocol supported by [`pypixelcolor`](https://github.com/lucagoc/pypixelcolor). The tested panel family during development is the 64 × 16 `LED_BLE_*` device.
+
+The optional ESP32 firmware targets a common ESP32 DevKit/WROOM board and forwards frames to the same iPixel BLE panel. It is not a universal matrix controller. HUB75, WS2812/NeoPixel, USB-only, and panels with other BLE protocols need their own driver. Hardware and firmware should be tested together before relying on a new panel model.
+
+## Requirements
+
+- Windows 10 or 11
+- Python 3.14 (tested) and the packages in `requirements.txt`
+- A Bluetooth LE adapter and a compatible iPixel Color panel for direct mode
+- An ESP32 with Wi-Fi and BLE Central support for bridge mode
+
+## Run from source
+
+Open PowerShell in the project folder:
 
 ```powershell
 python -m pip install -r requirements.txt
 python .\main.py gui
 ```
 
-Uygulamayı açınca sağ üstteki `Ayarlar` düğmesini kullan. Panel sekmesinden `Paneli tara` ile cihaz adresini bul. Panel açık, iPixel Color uygulaması ise panelden ayrılmış olmalı.
+Open **Settings → Panel** to scan for a device and choose **PC Bluetooth** or **ESP32 Wi-Fi bridge**. Keep the vendor phone app disconnected while LED Companion is connected to the panel.
 
-## Spotify ayarı
+## Display modes
 
-1. [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) üzerinden uygulama oluştur.
-2. `http://127.0.0.1:8888/callback` adresini Spotify uygulamasının Redirect URI listesine ekle.
-3. LED Companion içindeki `Ayarlar > Spotify` alanına Client ID ve Client Secret değerlerini yaz.
-4. `Ayarları kaydet` düğmesine basıp Spotify modunu aç.
-5. İlk kullanımda tarayıcıdan Spotify izni ver.
+- **Send to panel** sends the selected static view once. GIF mode uploads the animation.
+- **Start updates** keeps dynamic modes current: Spotify follows playback, the home screen refreshes time and weather, and scrolling text advances.
+- Images and GIFs stay as selected until changed; they do not need continuous updates.
 
-Client Secret değerini GitHub'a, hata kaydına veya ekran görüntüsüne koyma. Ayarlar ve Spotify token önbelleği yalnızca Windows kullanıcı profilinde tutulur: `%LOCALAPPDATA%\LED Companion`. Bu dosyalar Windows hesabına özel klasörde düz metin olarak saklanır; bilgisayar hesabını koru.
+## Spotify setup
 
-Hesabına ait Spotify Client Secret daha önce herkese açık bir sohbete ya da depoya gönderildiyse Spotify Developer Dashboard'da yenile.
+1. Create an app in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard).
+2. Add `http://127.0.0.1:8888/callback` as a Redirect URI.
+3. In LED Companion, open **Settings → Spotify** and enter the app's Client ID and Client Secret.
+4. Save settings, open Spotify mode, and approve access in the browser when prompted.
 
-## Yerel test
+Never commit a Client Secret, `config.json`, or Spotify token cache. User settings and token cache are stored under `%LOCALAPPDATA%\LED Companion`. If a Client Secret has been exposed publicly, rotate it in the Spotify Developer Dashboard.
 
-Örnek parça ve albüm kapağıyla 64 × 16 görüntü oluştur:
+## Optional ESP32 bridge
+
+The bridge source and Arduino IDE instructions are in [`firmware/ipixel-esp32-bridge/README.md`](firmware/ipixel-esp32-bridge/README.md). PlatformIO downloads its compiler, ESP32 framework, and libraries the first time it builds; later builds reuse the local packages.
+
+The bridge exposes an unauthenticated HTTP service on the local network. Use it only on a trusted private network. Do not expose it to the public internet or forward its port.
+
+## Local preview and tests
+
+Render a sample Spotify screen without sending it to the panel:
 
 ```powershell
 python .\main.py test --title "Numb" --artist "Linkin Park" --progress 70 --duration 187 --no-send
 ```
 
-Çıktı `%LOCALAPPDATA%\LED Companion\work\rendered\now_playing.png` konumuna yazılır. `--no-send` seçeneğini kaldırırsan görüntü kaydedilmiş panele de gönderilir.
-
-## EXE oluşturma
-
-```powershell
-.\build_exe.ps1
-```
-
-Paket `dist-github-release\LED Companion\LED Companion.exe` konumuna çıkar. Build script `config.json`, Client Secret veya token önbelleğini pakete eklemez.
-
-## Testler
+Run the test suite and syntax check:
 
 ```powershell
 python -m unittest discover -s tests -v
 python -m compileall -q led_companion main.py "LED Companion.pyw"
 ```
 
-GitHub Actions bu testleri Windows üzerinde çalıştırır.
+## Build the Windows app
 
-## Güvenlik ve kapsam
+```powershell
+.\build_exe.ps1
+```
 
-- `config.json`, `.spotify_token_cache`, build çıktıları ve yerel yedekler `.gitignore` ile dışarıda tutulur.
-- Depoya yalnızca boş örnek ayar dosyası (`config.example.json`) girer.
-- Uygulama Spotify veya iPixel Color tarafından üretilmemiş, bağımsız bir topluluk projesidir. Spotify adı ve işaretleri Spotify'a aittir.
-- Panel donanım yazılımı ve BLE davranışı modele göre değişebilir. Gerçek panele göndermeden önce `--no-send` ile görüntüyü kontrol et.
+The release output is written to `dist-github-release\LED Companion\LED Companion.exe`. The build script excludes local configuration, Spotify credentials, and token caches.
+
+## Security and project scope
+
+- Local config, token caches, build outputs, and backups are excluded by `.gitignore`.
+- `config.example.json` contains sample values only.
+- LED Companion is an independent community project. Spotify and iPixel Color names and marks belong to their respective owners.
+- Contributions for additional panel protocols should add a dedicated driver rather than assume all matrices share one transport.

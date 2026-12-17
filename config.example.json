@@ -1,4 +1,7 @@
 {
+  "language": "en",
+  "connection_mode": "pc_ble",
+  "esp32_url": "",
   "panel_address": "",
   "panel_width": 64,
   "panel_height": 16,

@@ -16,9 +16,10 @@ from pathlib import Path
 from tkinter import colorchooser, filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
+import requests
 
 from .config import DEFAULT_RENDER_PATH, ROOT, load_config, save_config
-from .display import PanelDisplay, scan_led_devices
+from .display import Esp32BridgeDisplay, PanelDisplay, create_panel_display, scan_led_devices
 from .now_playing import TrackInfo, render_idle, render_now_playing, render_spotify_idle
 from .renderers import (
     render_cover_gif,
@@ -30,7 +31,8 @@ from .renderers import (
     render_two_line_text,
 )
 from .spotify_client import get_current_track
-from .interface import build_interface, sync_interface
+from .interface import MODE_KEYS, build_interface, localize_widgets, sync_interface
+from .i18n import tr
 from .weather import (
     WEATHER_REFRESH_SECONDS,
     WeatherLocation,
@@ -53,10 +55,19 @@ class LedCompanionApp(tk.Tk):
     WEATHER_ANIMATION_MS = 1200
 
     def __init__(self) -> None:
+        if os.name == "nt":
+            try:
+                set_app_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+                set_app_id.argtypes = [ctypes.c_wchar_p]
+                set_app_id.restype = ctypes.c_long
+                set_app_id("LEDCompanion.Desktop")
+            except (AttributeError, OSError, ctypes.ArgumentError):
+                pass
         super().__init__()
         self.title("LED Companion")
 
         self.config_data = load_config()
+        self.language = self.config_data.language
         self.weather_location = load_weather_location()
         self.weather_snapshot: WeatherSnapshot | None = None
         self.weather_locations: list[WeatherLocation] = []
@@ -79,7 +90,7 @@ class LedCompanionApp(tk.Tk):
         self.brightness_after: str | None = None
         self.preview_resize_after: str | None = None
         self._drag_origin: tuple[int, int, int, int] | None = None
-        self.events: queue.Queue[str] = queue.Queue()
+        self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.panel_jobs: queue.Queue[tuple[str, object] | None] = queue.Queue()
         self.panel_thread: threading.Thread | None = None
         self.spotify_cached_track: TrackInfo | None = None
@@ -102,6 +113,9 @@ class LedCompanionApp(tk.Tk):
         build_interface(self)
         return
 
+    def _tr(self, key: str, **values: object) -> str:
+        return tr(self.language, key, **values)
+
     def _load_app_icon(self) -> None:
         ico = ROOT / "assets" / "led-companion.ico"
         png = ROOT / "assets" / "led-companion.png"
@@ -122,20 +136,83 @@ class LedCompanionApp(tk.Tk):
             return
         try:
             user32 = ctypes.windll.user32
-            hwnd = self.winfo_id()
+            user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            user32.GetAncestor.restype = ctypes.c_void_p
+            hwnd = user32.GetAncestor(ctypes.c_void_p(self.winfo_id()), 2)
+            if not hwnd:
+                raise OSError("Top-level window handle not found")
+            user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowPos.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                ctypes.c_int, ctypes.c_uint,
+            ]
+            user32.SetWindowPos.restype = ctypes.c_bool
+            user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.ShowWindow.restype = ctypes.c_bool
+            user32.ShowWindow(hwnd, 0)
             style = user32.GetWindowLongW(hwnd, -16)
-            style = (style & ~0x00C00000) | 0x00040000 | 0x00080000 | 0x00020000 | 0x00010000
+            style = (style & ~(0x00C00000 | 0x00040000)) | 0x00080000 | 0x00020000 | 0x00010000
             user32.SetWindowLongW(hwnd, -16, style)
-            user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
-        except (AttributeError, OSError):
-            self.status_label.configure(text="Özel pencere çubuğu kullanılamadı")
+            ex_style = user32.GetWindowLongW(hwnd, -20)
+            ex_style = (ex_style & ~0x00000080) | 0x00040000
+            user32.SetWindowLongW(hwnd, -20, ex_style)
+            user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020)
+            try:
+                dwmapi = ctypes.windll.dwmapi
+                dwmapi.DwmSetWindowAttribute.argtypes = [
+                    ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+                ]
+                dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+                dark_mode = ctypes.c_int(1)
+                frame_color = ctypes.c_int(0x00201F1A)
+                for attribute, value in (
+                    (20, dark_mode),
+                    (34, frame_color),
+                    (35, frame_color),
+                ):
+                    dwmapi.DwmSetWindowAttribute(
+                        hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value),
+                    )
+            except (AttributeError, OSError, ctypes.ArgumentError):
+                pass
+            user32.ShowWindow(hwnd, 5)
+        except (AttributeError, OSError, ctypes.ArgumentError):
+            pass
+
+    def _set_dark_native_titlebar(self, window: tk.Misc) -> None:
+        if os.name != "nt":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            user32.GetAncestor.restype = ctypes.c_void_p
+            hwnd = user32.GetAncestor(ctypes.c_void_p(window.winfo_id()), 2)
+            if not hwnd:
+                return
+            dwmapi = ctypes.windll.dwmapi
+            dwmapi.DwmSetWindowAttribute.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint,
+            ]
+            dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+            dark_mode = ctypes.c_int(1)
+            frame_color = ctypes.c_int(0x00201F1A)
+            for attribute, value in ((20, dark_mode), (34, frame_color), (35, frame_color)):
+                dwmapi.DwmSetWindowAttribute(
+                    hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value),
+                )
+        except (AttributeError, OSError, ctypes.ArgumentError, tk.TclError):
+            pass
 
     def _drag_window(self, _event: tk.Event) -> None:
         if os.name == "nt":
             try:
                 user32 = ctypes.windll.user32
                 user32.ReleaseCapture()
-                user32.SendMessageW(self.winfo_id(), 0x00A1, 2, 0)
+                hwnd = user32.GetAncestor(self.winfo_id(), 2)
+                user32.PostMessageW(hwnd, 0x00A1, 2, 0)
                 return
             except (AttributeError, OSError):
                 pass
@@ -146,15 +223,19 @@ class LedCompanionApp(tk.Tk):
 
     def _open_settings(self, tab: str | None = None) -> None:
         if tab:
-            tabs = {"Spotify": 0, "Panel": 1, "Konum": 2}
+            tabs = {"Genel": 0, "Spotify": 1, "Panel": 2, "Konum": 3}
             self.settings_notebook.select(tabs.get(tab, 0))
         self.settings_window.deiconify()
+        self.after_idle(lambda: self._set_dark_native_titlebar(self.settings_window))
         self.settings_window.lift()
         self.settings_window.focus_force()
 
     def _save_settings(self) -> None:
         self.config_data = replace(
             self.config_data,
+            language="en" if self.language_var.get() == "English" else "tr",
+            connection_mode=self.connection_mode_var.get(),
+            esp32_url=self.esp32_url_var.get().strip().rstrip("/"),
             panel_address=self.panel_address_var.get().strip(),
             spotify_client_id=self.spotify_client_id_var.get().strip(),
             spotify_client_secret=self.spotify_client_secret_var.get().strip(),
@@ -163,11 +244,20 @@ class LedCompanionApp(tk.Tk):
         try:
             save_config(self.config_data)
         except OSError as exc:
-            messagebox.showerror("Ayarlar kaydedilemedi", str(exc), parent=self.settings_window)
+            messagebox.showerror(self._tr("settings.save_error"), str(exc), parent=self.settings_window)
             return
-        self.panel_settings_status.configure(text="Panel adresi kaydedildi.")
+        self.language = self.config_data.language
+        localize_widgets(self)
+        sync_interface(self)
+        self.panel_settings_status.configure(text=self._tr("settings.panel_saved"))
+        if self.weather_snapshot:
+            self._show_weather_summary(self.weather_snapshot)
+        else:
+            self.weather_detail.configure(
+                text=self._tr("location.selected", place=self.weather_location.label)
+            )
         self.settings_window.withdraw()
-        self.status_label.configure(text="Ayarlar kaydedildi")
+        self.status_label.configure(text=self._tr("settings.saved"))
         if self.mode in {"Spotify", "Otomatik"}:
             self.spotify_last_poll = 0.0
             self._render_current(send=self.live, priority=True)
@@ -177,22 +267,36 @@ class LedCompanionApp(tk.Tk):
             self.after_cancel(self.preview_resize_after)
         self.preview_resize_after = self.after(70, self._update_preview)
 
-    def _dark_button(self, parent: tk.Misc, text: str, command) -> tk.Button:
-        return tk.Button(
+    def _dark_button(
+        self,
+        parent: tk.Misc,
+        text: str,
+        command,
+        *,
+        key: str | None = None,
+        primary: bool = False,
+        large: bool = False,
+    ) -> tk.Button:
+        button = tk.Button(
             parent,
             text=text,
             command=command,
-            bg="#252b2c",
-            fg="#f0f3f2",
-            activebackground="#343d3d",
-            activeforeground="#ffffff",
+            bg="#2ba88f" if primary else "#252d2f",
+            fg="#10211e" if primary else "#e4eae8",
+            activebackground="#3ab79e" if primary else "#303a3c",
+            activeforeground="#10211e" if primary else "#ffffff",
             relief="flat",
-            padx=12,
-            pady=7,
-            highlightthickness=1,
-            highlightbackground="#343c3d",
+            padx=18 if large else 13,
+            pady=8 if large else 7,
+            height=2 if large else 0,
+            highlightthickness=1 if large or primary else 0,
+            highlightbackground="#258d7a" if primary else "#30393a",
             cursor="hand2",
+            font=("Segoe UI", 10, "bold" if large or primary else "normal"),
         )
+        if key:
+            button._translation_key = key
+        return button
 
     def _brightness_changed(self, _value: str) -> None:
         value = int(float(_value))
@@ -206,20 +310,13 @@ class LedCompanionApp(tk.Tk):
         self.text_layout.set(layout)
         self.mode = "Yazi"
         self.live = True
-        self.live_button.configure(text="Canli Durdur")
-        labels = {
-            "plain_scroll": "Yazi Kaymali",
-            "plain_two": "Yazi Alt/Ust",
-            "image_scroll": "Gorselli Kaymali",
-            "image_two": "Gorselli Alt/Ust",
-        }
-        self.mode_label.configure(text=f"Mod: {labels.get(layout, 'Yazi')}")
+        sync_interface(self)
         self._render_current(send=True, priority=True)
 
     def _choose_text_color(self, target: str) -> None:
         current = self.config_data.artist_color if target == "artist" else self.config_data.text_color
         initial = f"#{current[0]:02x}{current[1]:02x}{current[2]:02x}"
-        _rgb, hex_color = colorchooser.askcolor(color=initial, title="Yazi rengi sec")
+        _rgb, hex_color = colorchooser.askcolor(color=initial, title=self._tr("dialog.text_color"))
         if not hex_color:
             return
         selected = tuple(int(hex_color[index:index + 2], 16) for index in (1, 3, 5))
@@ -246,8 +343,8 @@ class LedCompanionApp(tk.Tk):
 
     def _choose_image(self) -> None:
         path = filedialog.askopenfilename(
-            title="Gorsel sec",
-            filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.webp"), ("All files", "*.*")],
+            title=self._tr("dialog.image"),
+            filetypes=[(self._tr("dialog.images"), "*.png *.jpg *.jpeg *.bmp *.webp"), (self._tr("dialog.all_files"), "*.*")],
         )
         if path:
             self.selected_image = Path(path)
@@ -259,8 +356,8 @@ class LedCompanionApp(tk.Tk):
 
     def _choose_text_icon(self) -> None:
         path = filedialog.askopenfilename(
-            title="Yazi gorseli sec",
-            filetypes=[("Images", "*.png *.jpg *.jpeg *.bmp *.webp"), ("All files", "*.*")],
+            title=self._tr("dialog.text_image"),
+            filetypes=[(self._tr("dialog.images"), "*.png *.jpg *.jpeg *.bmp *.webp"), (self._tr("dialog.all_files"), "*.*")],
         )
         if path:
             self.text_icon = Path(path)
@@ -272,8 +369,12 @@ class LedCompanionApp(tk.Tk):
 
     def _choose_gif(self) -> None:
         path = filedialog.askopenfilename(
-            title="GIF sec",
-            filetypes=[("GIF files", "*.gif"), ("Animated WebP", "*.webp"), ("All files", "*.*")],
+            title=self._tr("dialog.gif"),
+            filetypes=[
+                (self._tr("dialog.gifs"), "*.gif"),
+                (self._tr("dialog.animated_webp"), "*.webp"),
+                (self._tr("dialog.all_files"), "*.*"),
+            ],
         )
         if path:
             self.selected_gif = Path(path)
@@ -302,12 +403,12 @@ class LedCompanionApp(tk.Tk):
             self.spotify_cached_track = track
             self.spotify_track_fetched_at = time.monotonic()
             if track:
-                self.events.put(f"Spotify guncellendi: {track.title[:20]}")
+                self.events.put(("status.spotify_updated", track.title[:20]))
             else:
-                self.events.put("Spotify beklemede")
+                self.events.put(("status.spotify_wait", None))
         except Exception as exc:
             message = str(exc)
-            self.events.put(f"Spotify hatasi: {message}")
+            self.events.put(("status.spotify_error", message))
         finally:
             self.spotify_polling = False
 
@@ -335,6 +436,7 @@ class LedCompanionApp(tk.Tk):
                     self.render_path,
                     self.weather_snapshot,
                     animation_frame=self.weather_animation_frame,
+                    language=self.language,
                 )
             elif self.mode == "Gorsel":
                 if self.selected_image:
@@ -396,6 +498,7 @@ class LedCompanionApp(tk.Tk):
                         self.render_path,
                         self.weather_snapshot,
                         animation_frame=self.weather_animation_frame,
+                        language=self.language,
                     )
             else:
                 render_idle(self.config_data, self.render_path, self.mode[:8])
@@ -404,7 +507,7 @@ class LedCompanionApp(tk.Tk):
             if send:
                 self._send_current(force=priority)
         except Exception as exc:
-            self.status_label.configure(text=f"Hata: {exc}")
+            self.status_label.configure(text=self._tr("status.error", error=exc))
 
     def _update_preview(self) -> None:
         self.preview_resize_after = None
@@ -414,13 +517,14 @@ class LedCompanionApp(tk.Tk):
                 image = source.convert("RGB")
         except (OSError, EOFError):
             return
-        target_width = self.preview_host.winfo_width() - 2
-        if target_width < 64:
-            target_width = max(320, self.winfo_width() - 48)
+        available_width = self.preview_area.winfo_width() - 24
+        if available_width < 64:
+            available_width = max(320, self.winfo_width() - 64)
+        target_width = min(832, available_width)
         target_height = max(1, round(target_width * image.height / image.width))
         image = image.resize((target_width, target_height), Image.Resampling.NEAREST)
         self.preview_image = ImageTk.PhotoImage(image)
-        self.preview_label.configure(image=self.preview_image, width=target_width, height=target_height)
+        self.preview_label.configure(image=self.preview_image)
 
     def _send_current(self, force: bool = False) -> None:
         if self.sending and not force:
@@ -435,7 +539,8 @@ class LedCompanionApp(tk.Tk):
         kind = "gif" if self.output_path.suffix.lower() == ".gif" else "image"
         if kind == "gif":
             kind = "gif_direct"
-        self.status_label.configure(text=f"{self.mode} gonderiliyor")
+        mode_name = self._tr(MODE_KEYS.get(self.mode, "mode.home"))
+        self.status_label.configure(text=self._tr("status.sending", mode=mode_name))
         with tempfile.NamedTemporaryFile(prefix="led-frame-", suffix=self.output_path.suffix, delete=False) as temporary:
             snapshot = Path(temporary.name)
         shutil.copyfile(self.output_path, snapshot)
@@ -470,17 +575,17 @@ class LedCompanionApp(tk.Tk):
 
     def _refresh_weather(self) -> None:
         if self.weather_polling:
-            self.weather_detail.configure(text="Hava durumu zaten yenileniyor…")
+            self.weather_detail.configure(text=self._tr("location.refresh_busy"))
             return
-        self.weather_detail.configure(text=f"{self.weather_location.label} için hava alınıyor…")
+        self.weather_detail.configure(text=self._tr("location.refreshing", place=self.weather_location.label))
         self._request_weather(force=True)
 
     def _search_weather_location(self) -> None:
         query = self.weather_query_var.get().strip()
         if len(query) < 2:
-            self.weather_detail.configure(text="Şehir adı en az 2 harf olmalı.")
+            self.weather_detail.configure(text=self._tr("location.query_short"))
             return
-        self.weather_detail.configure(text="Şehir aranıyor…")
+        self.weather_detail.configure(text=self._tr("location.searching"))
 
         def worker() -> None:
             try:
@@ -494,17 +599,17 @@ class LedCompanionApp(tk.Tk):
         selected = self.weather_result_var.get()
         location = next((item for item in self.weather_locations if item.label == selected), None)
         if location is None:
-            self.weather_detail.configure(text="Önce şehir ara ve listeden bir konum seç.")
+            self.weather_detail.configure(text=self._tr("location.choose_first"))
             return
         try:
             save_weather_location(location)
         except OSError as exc:
-            self.weather_detail.configure(text=f"Konum kaydedilemedi: {exc}")
+            self.weather_detail.configure(text=self._tr("location.save_error", error=exc))
             return
         self.weather_location = location
         self.weather_snapshot = None
         self.weather_last_poll = 0.0
-        self.weather_detail.configure(text=f"Konum kaydedildi: {location.label} · Hava alınıyor…")
+        self.weather_detail.configure(text=self._tr("location.saved", place=location.label))
         self._request_weather(force=True)
         if self.mode in {"Saat", "Otomatik"}:
             self._render_current(send=self.live, priority=True)
@@ -522,9 +627,9 @@ class LedCompanionApp(tk.Tk):
                 self.weather_result_combo.configure(values=choices)
                 if choices:
                     self.weather_result_var.set(choices[0])
-                    self.weather_detail.configure(text=f"{len(choices)} konum bulundu. Listeden doğru olanı seç.")
+                    self.weather_detail.configure(text=self._tr("location.found", count=len(choices)))
                 else:
-                    self.weather_detail.configure(text="Bu adla konum bulunamadı.")
+                    self.weather_detail.configure(text=self._tr("location.not_found"))
             elif kind == "snapshot":
                 snapshot = payload
                 if snapshot.location != self.weather_location:  # type: ignore[union-attr]
@@ -533,20 +638,14 @@ class LedCompanionApp(tk.Tk):
                     continue
                 self.weather_snapshot = snapshot  # type: ignore[assignment]
                 snapshot = self.weather_snapshot
-                self.weather_detail.configure(
-                    text=(
-                        f"{snapshot.location.label} · {weather_description(snapshot.weather_code)} · "
-                        f"{snapshot.temperature_c:.0f}°C · Hissedilen {snapshot.apparent_temperature_c:.0f}°C · "
-                        f"Bugün {snapshot.low_c:.0f}° / {snapshot.high_c:.0f}°"
-                    )
-                )
+                self._show_weather_summary(snapshot)
                 if self.mode in {"Saat", "Otomatik"}:
                     self._render_current(send=self.live, priority=True)
                     self._schedule_weather_animation()
             elif kind in {"weather_error", "search_error"}:
                 message = str(payload).splitlines()[0]
-                prefix = "Hava durumu alınamadı" if kind == "weather_error" else "Şehir aranamadı"
-                self.weather_detail.configure(text=f"{prefix}: {message}")
+                key = "weather.error" if kind == "weather_error" else "location.search_error"
+                self.weather_detail.configure(text=self._tr(key, error=message))
                 if kind == "weather_error" and self.mode in {"Saat", "Otomatik"}:
                     self._render_current(send=self.live, priority=True)
 
@@ -558,6 +657,19 @@ class LedCompanionApp(tk.Tk):
                     Path(job[1]).unlink(missing_ok=True)
             except queue.Empty:
                 return
+
+    def _show_weather_summary(self, snapshot: WeatherSnapshot) -> None:
+        self.weather_detail.configure(
+            text=self._tr(
+                "weather.summary",
+                place=snapshot.location.label,
+                condition=weather_description(snapshot.weather_code, self.language),
+                temp=snapshot.temperature_c,
+                feels=snapshot.apparent_temperature_c,
+                low=snapshot.low_c,
+                high=snapshot.high_c,
+            )
+        )
 
     def _queue_brightness(self) -> None:
         save_config(self.config_data)
@@ -571,10 +683,10 @@ class LedCompanionApp(tk.Tk):
 
     def _panel_worker(self) -> None:
         async def run() -> None:
-            panel: PanelDisplay | None = None
+            panel: PanelDisplay | Esp32BridgeDisplay | None = None
 
-            async def connect_panel() -> PanelDisplay:
-                active = PanelDisplay(self.config_data)
+            async def connect_panel() -> PanelDisplay | Esp32BridgeDisplay:
+                active = create_panel_display(self.config_data)
                 await active.__aenter__()
                 return active
 
@@ -604,20 +716,20 @@ class LedCompanionApp(tk.Tk):
                         kind, payload = job
                         if kind == "image":
                             await panel.send_image(payload)  # type: ignore[union-attr,arg-type]
-                            self.events.put("Panel guncellendi")
+                            self.events.put(("status.panel_updated", None))
                         elif kind == "gif_direct":
                             await panel.send_image(payload, save_slot=0)  # type: ignore[union-attr,arg-type]
-                            self.events.put("GIF panele gonderildi")
+                            self.events.put(("status.gif_sent", None))
                         elif kind == "brightness":
                             await panel.set_brightness(int(payload))  # type: ignore[union-attr]
-                            self.events.put(f"Parlaklik {int(payload)}")
+                            self.events.put(("status.brightness", int(payload)))
                         break
                     except Exception as exc:
                         await close_panel()
                         if attempts >= 3:
-                            self.events.put(f"Gonderim hatasi: {exc}")
+                            self.events.put(("status.send_error", str(exc)))
                         else:
-                            self.events.put("Baglanti koptu, tekrar deneniyor")
+                            self.events.put(("status.reconnecting", None))
                             await asyncio.sleep(1.0)
 
                 if job[0] in {"image", "gif_direct"}:
@@ -626,25 +738,48 @@ class LedCompanionApp(tk.Tk):
         asyncio.run(run())
 
     def _scan_panel(self) -> None:
-        self.panel_settings_status.configure(text="Panel aranıyor…")
+        if self.connection_mode_var.get() == "esp32":
+            self._check_esp32_bridge()
+            return
+        self.panel_settings_status.configure(text=self._tr("panel.scanning"))
 
         def worker() -> None:
             try:
                 devices = asyncio.run(scan_led_devices())
                 if not devices:
-                    self.events.put("Panel bulunamadı. Panel açık mı?")
+                    self.events.put(("status.panel_not_found", None))
                     return
                 name, address = devices[0]
-                self.events.put(f"Panel bulundu: {name} {address}")
+                self.events.put(("panel.found", (name, address)))
             except Exception as exc:
-                self.events.put(f"Tarama hatası: {exc}")
+                self.events.put(("status.scan_error", str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _check_esp32_bridge(self) -> None:
+        url = self.esp32_url_var.get().strip().rstrip("/")
+        if not url:
+            self.panel_settings_status.configure(text=self._tr("status.bridge_url_missing"))
+            return
+        self.panel_settings_status.configure(text=self._tr("panel.bridge_checking"))
+
+        def worker() -> None:
+            try:
+                response = requests.get(f"{url}/status", timeout=5)
+                response.raise_for_status()
+                state = response.json()
+                state_key = "panel.state_connected" if state.get("panel_connected") else "panel.state_disconnected"
+                panel_state = self._tr(state_key)
+                self.events.put(("status.bridge_online", panel_state))
+            except Exception as exc:
+                self.events.put(("status.bridge_error", str(exc)))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _toggle_live(self) -> None:
         self.live = not self.live
-        self.live_button.configure(text="Canli Durdur" if self.live else "Canli Baslat")
-        self.status_label.configure(text="Canli mod acik" if self.live else "Canli mod kapali")
+        sync_interface(self)
+        self.status_label.configure(text=self._tr("status.live_on" if self.live else "status.live_off"))
         if self.live:
             self._render_current(send=True, priority=True)
             self._schedule_weather_animation()
@@ -688,25 +823,36 @@ class LedCompanionApp(tk.Tk):
     def _process_events(self) -> None:
         self._process_weather_results()
         while not self.events.empty():
-            message = self.events.get()
-            self.status_label.configure(text=message)
-            if message.startswith("Panel bulundu:"):
-                name, address = message.rsplit(" ", 1)
+            key, payload = self.events.get()
+            if key == "panel.found":
+                name, address = payload
+                message = self._tr("status.panel_found", name=name)
                 self.panel_address_var.set(address)
                 self.config_data = replace(self.config_data, panel_address=address)
-                self.panel_settings_status.configure(text=f"Bulundu: {name.removeprefix('Panel bulundu: ')}")
+                self.panel_settings_status.configure(text=message)
                 try:
                     save_config(self.config_data)
                 except OSError as exc:
-                    self.panel_settings_status.configure(text=f"Adres bulundu; kaydedilemedi: {exc}")
-            elif message.startswith("Panel bulunamadı") or message.startswith("Tarama hatası"):
+                    self.panel_settings_status.configure(text=self._tr("panel.save_error", error=exc))
+            elif key == "status.brightness":
+                message = self._tr(key, value=payload)
+            elif key == "status.spotify_updated":
+                message = self._tr(key, title=payload)
+            elif key in {"status.send_error", "status.scan_error", "status.spotify_error", "status.bridge_error"}:
+                message = self._tr(key, error=payload)
+            elif key == "status.bridge_online":
+                message = self._tr(key, state=payload)
+            else:
+                message = self._tr(key)
+            self.status_label.configure(text=message)
+            if key in {"status.panel_not_found", "status.scan_error", "status.bridge_online", "status.bridge_error"}:
                 self.panel_settings_status.configure(text=message)
-            if message.startswith("Spotify guncellendi") and self.mode in {"Spotify", "Otomatik"}:
+            if key == "status.spotify_updated" and self.mode in {"Spotify", "Otomatik"}:
                 self.sending = False
                 self._render_current(send=self.live, priority=True)
-            if message in {"Panel guncellendi", "GIF panele gonderildi"}:
+            if key in {"status.panel_updated", "status.gif_sent"}:
                 self.sending = False
-            if message.startswith("Gonderim hatasi"):
+            if key == "status.send_error":
                 self.sending = False
                 self.last_sent_digest = None
                 self.panel_thread = None

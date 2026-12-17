@@ -16,6 +16,9 @@ DEFAULT_RENDER_PATH = APP_DATA_DIR / "work" / "rendered" / "now_playing.png"
 
 @dataclass(frozen=True)
 class Config:
+    language: str = "en"
+    connection_mode: str = "pc_ble"
+    esp32_url: str = ""
     panel_address: str = ""
     panel_width: int = 64
     panel_height: int = 16
@@ -59,7 +62,16 @@ def load_config(path: Path | None = None) -> Config:
 
     raw = json.loads(path.read_text(encoding="utf-8"))
     defaults = Config()
+    language = raw.get("language", defaults.language)
+    connection_mode = raw.get("connection_mode", defaults.connection_mode)
     return Config(
+        language=language if isinstance(language, str) and language in {"en", "tr"} else defaults.language,
+        connection_mode=(
+            connection_mode
+            if isinstance(connection_mode, str) and connection_mode in {"pc_ble", "esp32"}
+            else defaults.connection_mode
+        ),
+        esp32_url=str(raw.get("esp32_url", defaults.esp32_url)).rstrip("/"),
         panel_address=str(raw.get("panel_address", defaults.panel_address)),
         panel_width=int(raw.get("panel_width", defaults.panel_width)),
         panel_height=int(raw.get("panel_height", defaults.panel_height)),
@@ -78,6 +90,13 @@ def load_config(path: Path | None = None) -> Config:
 def save_config(config: Config, path: Path = CONFIG_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     values = {
+        "language": config.language if config.language in {"en", "tr"} else "en",
+        "connection_mode": (
+            config.connection_mode
+            if isinstance(config.connection_mode, str) and config.connection_mode in {"pc_ble", "esp32"}
+            else "pc_ble"
+        ),
+        "esp32_url": config.esp32_url.rstrip("/"),
         "panel_address": config.panel_address,
         "panel_width": config.panel_width,
         "panel_height": config.panel_height,
